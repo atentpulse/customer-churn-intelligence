@@ -33,6 +33,7 @@ from src.features import (
     TARGET_COL,
     engineer_features,
 )
+from src.predict import coerce_binary_columns
 
 DATA_PATH = PROJECT_ROOT / "data" / "processed" / "feature_engineered_churn.csv"
 MODEL_PATH = PROJECT_ROOT / "models" / "churn_model.joblib"
@@ -193,7 +194,7 @@ def score_dataframe(df: pd.DataFrame, pipeline: Pipeline) -> pd.DataFrame:
             f"Dataset is missing required model features: {missing}"
         )
 
-    scored = df.copy()
+    scored = coerce_binary_columns(df)
     X = scored[EXPECTED_FEATURE_COLS].copy()
     probs = pipeline.predict_proba(X)[:, 1]
 
@@ -333,7 +334,7 @@ def prepare_batch_features(upload_df: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("Uploaded CSV contains zero rows.")
 
     if set(EXPECTED_FEATURE_COLS).issubset(upload_df.columns):
-        return upload_df.copy()
+        return coerce_binary_columns(upload_df)
 
     working_df = upload_df.copy()
     had_id = ID_COL in working_df.columns
@@ -1128,11 +1129,36 @@ def main() -> None:
     elif selected_page == "Interactive Prediction":
         render_interactive_prediction(scored_df, pipeline)
 
-    st.sidebar.divider()
-    st.sidebar.info(
-        "**Model:** Tuned Logistic Regression (`C=0.1`, L2)\n\n"
-        "**Validation:** Test PR-AUC `0.6690` | ROC-AUC `0.8485`\n\n"
-        "**Risk Tiers:** High `≥70%` | Med `35–69%` | Low `<35%`"
+    st.sidebar.markdown(
+        """
+        <div style="
+            background-color: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 0.5rem;
+            padding: 1rem;
+            margin-top: 1rem;
+            font-size: 0.85rem;
+            line-height: 1.6;
+            color: #a3a8b8;
+        ">
+            <strong style="color: #ffffff;">Model Metadata</strong><br>
+            <span style="font-size: 0.75rem;">
+                Tuned Logistic Regression (C=0.1, L2)
+            </span><br><br>
+            <strong style="color: #ffffff;">Validation</strong><br>
+            <span style="font-size: 0.75rem;">
+                Test PR-AUC: 0.6690<br>
+                Test ROC-AUC: 0.8485
+            </span><br><br>
+            <strong style="color: #ffffff;">Risk Tiers</strong><br>
+            <span style="font-size: 0.75rem;">
+                High &ge;70%<br>
+                Med 35&ndash;69%<br>
+                Low &lt;35%
+            </span>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
 
 

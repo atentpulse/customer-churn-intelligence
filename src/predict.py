@@ -33,7 +33,54 @@ EXPECTED_FEATURES = CONTINUOUS_NUM_COLS + BINARY_FEATURE_COLS + MULTI_CAT_COLS
 HIGH_RISK_THRESHOLD = 0.70
 MEDIUM_RISK_THRESHOLD = 0.35
 
+_GENDER_MAP = {
+    "female": 0,
+    "male": 1,
+    "0": 0,
+    "1": 1,
+    "0.0": 0,
+    "1.0": 1,
+}
+_BINARY_STR_MAP = {
+    "yes": 1,
+    "no": 0,
+    "true": 1,
+    "false": 0,
+    "1": 1,
+    "0": 0,
+    "1.0": 1,
+    "0.0": 0,
+}
+
 logger = logging.getLogger(__name__)
+
+
+def coerce_binary_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """Coerce string, boolean, or numeric binary columns into 0/1 integers.
+
+    Supports pandas ``object``, pandas 3.x ``str`` (``StringDtype``), ``bool``,
+    and numeric columns across ``BINARY_FEATURE_COLS`` (including ``gender`` and
+    ``SeniorCitizen``) so external database/CSV exports score without errors.
+    """
+    out = df.copy()
+    for col in BINARY_FEATURE_COLS:
+        if col not in out.columns:
+            continue
+
+        series = out[col]
+        if pd.api.types.is_bool_dtype(series):
+            out[col] = series.astype(int)
+            continue
+
+        if pd.api.types.is_numeric_dtype(series):
+            out[col] = pd.to_numeric(series, errors="coerce").fillna(0).astype(int)
+            continue
+
+        normalized = series.astype("string").str.strip().str.lower()
+        mapping = _GENDER_MAP if col == "gender" else _BINARY_STR_MAP
+        out[col] = normalized.map(mapping).fillna(0).astype(int)
+
+    return out
 
 
 def configure_logging(level: int = logging.INFO) -> None:
@@ -114,6 +161,7 @@ def predict_churn(
     logger.info("Loading input data from %s", input_data_path)
     df = pd.read_csv(input_data_path)
     validate_input_features(df)
+    df = coerce_binary_columns(df)
 
     if TARGET_COL in df.columns:
         logger.info("Excluding '%s' target column from scoring features.", TARGET_COL)
