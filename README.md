@@ -42,8 +42,6 @@ Because of this class imbalance, raw classification accuracy is misleading: a tr
 
 ![Streamlit Dashboard](assets/streamlit_dashboard.png)
 
-> To display the screenshot above, create an `assets/` directory in the repository root and save your dashboard capture as `assets/streamlit_dashboard.png`.
-
 ---
 
 ## 5. Project Architecture
