@@ -14,6 +14,7 @@ import argparse
 import logging
 import sys
 from pathlib import Path
+from typing import Any
 
 import joblib
 import pandas as pd
@@ -56,11 +57,12 @@ logger = logging.getLogger(__name__)
 
 
 def coerce_binary_columns(df: pd.DataFrame) -> pd.DataFrame:
-    """Coerce string, boolean, or numeric binary columns into 0/1 integers.
+    """Coerce valid string, boolean, or numeric binary values into 0/1 integers.
 
     Supports pandas ``object``, pandas 3.x ``str`` (``StringDtype``), ``bool``,
     and numeric columns across ``BINARY_FEATURE_COLS`` (including ``gender`` and
-    ``SeniorCitizen``) so external database/CSV exports score without errors.
+    ``SeniorCitizen``). Raises ``ValueError`` if any non-null entry cannot be
+    mapped to ``0`` or ``1``.
     """
     out = df.copy()
     for col in BINARY_FEATURE_COLS:
@@ -73,14 +75,40 @@ def coerce_binary_columns(df: pd.DataFrame) -> pd.DataFrame:
             continue
 
         if pd.api.types.is_numeric_dtype(series):
-            out[col] = pd.to_numeric(series, errors="coerce").fillna(0).astype(int)
+            numeric = pd.to_numeric(series, errors="coerce")
+            invalid_mask = series.notna() & (numeric.isna() | ~numeric.isin([0, 1]))
+            if invalid_mask.any():
+                bad_vals = sorted({str(v) for v in series[invalid_mask].tolist()})
+                raise ValueError(
+                    f"Unmapped numeric values in binary column '{col}': {bad_vals}"
+                )
+            out[col] = (
+                numeric.astype(float) if numeric.isna().any() else numeric.astype(int)
+            )
             continue
 
         normalized = series.astype("string").str.strip().str.lower()
         mapping = _GENDER_MAP if col == "gender" else _BINARY_STR_MAP
-        out[col] = normalized.map(mapping).fillna(0).astype(int)
+        mapped = normalized.map(mapping)
+        invalid_mask = series.notna() & mapped.isna()
+        if invalid_mask.any():
+            bad_vals = sorted({str(v) for v in series[invalid_mask].tolist()})
+            raise ValueError(
+                f"Unmapped binary values in column '{col}': {bad_vals}"
+            )
+        out[col] = (
+            mapped.astype(float) if mapped.isna().any() else mapped.astype(int)
+        )
 
     return out
+
+
+def unpack_model_artifact(artifact: Any) -> tuple[Any, float]:
+    """Extract the trained pipeline and decision threshold from loaded artifact."""
+    if isinstance(artifact, dict) and "model" in artifact:
+        threshold = float(artifact.get("threshold", MEDIUM_RISK_THRESHOLD))
+        return artifact["model"], threshold
+    return artifact, MEDIUM_RISK_THRESHOLD
 
 
 def configure_logging(level: int = logging.INFO) -> None:
@@ -156,7 +184,8 @@ def predict_churn(
         )
 
     logger.info("Loading model artifact from %s", model_path)
-    pipeline = joblib.load(model_path)
+    artifact = joblib.load(model_path)
+    pipeline, threshold = unpack_model_artifact(artifact)
 
     logger.info("Loading input data from %s", input_data_path)
     df = pd.read_csv(input_data_path)
@@ -173,6 +202,7 @@ def predict_churn(
 
     scored_df = df.copy()
     scored_df["Churn_Probability"] = probabilities
+    scored_df["Predicted_Churn"] = (probabilities >= threshold).astype(int)
     scored_df["Risk_Tier"] = scored_df["Churn_Probability"].apply(assign_risk_tier)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)

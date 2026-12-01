@@ -31,6 +31,8 @@ from src.features import (
     make_preprocessor,
 )
 
+OPERATING_THRESHOLD = 0.35
+
 logger = logging.getLogger(__name__)
 
 
@@ -132,8 +134,16 @@ def train_model(
     logger.info("Test ROC-AUC: %.4f", roc_auc)
 
     model_output_path.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(pipeline, model_output_path)
-    logger.info("Model artifact saved to %s", model_output_path)
+    artifact = {
+        "model": pipeline,
+        "threshold": OPERATING_THRESHOLD,
+    }
+    joblib.dump(artifact, model_output_path)
+    logger.info(
+        "Model artifact saved to %s (threshold=%.2f)",
+        model_output_path,
+        OPERATING_THRESHOLD,
+    )
 
     return pr_auc, roc_auc
 

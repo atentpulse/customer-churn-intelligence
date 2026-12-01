@@ -33,7 +33,7 @@ from src.features import (
     TARGET_COL,
     engineer_features,
 )
-from src.predict import coerce_binary_columns
+from src.predict import coerce_binary_columns, unpack_model_artifact
 
 DATA_PATH = PROJECT_ROOT / "data" / "processed" / "feature_engineered_churn.csv"
 MODEL_PATH = PROJECT_ROOT / "models" / "churn_model.joblib"
@@ -167,13 +167,14 @@ def assign_risk_tier(prob: float) -> str:
 
 
 @st.cache_resource
-def load_model(model_path: Path = MODEL_PATH) -> Pipeline:
-    """Load the serialized Scikit-learn preprocessing + classification pipeline."""
+def load_model(model_path: Path = MODEL_PATH) -> tuple[Pipeline, float]:
+    """Load the serialized pipeline and operating decision threshold."""
     if not model_path.exists():
         raise FileNotFoundError(
             f"Model artifact not found at {model_path}. Run `python src/train.py` first."
         )
-    return joblib.load(model_path)
+    artifact = joblib.load(model_path)
+    return unpack_model_artifact(artifact)
 
 
 @st.cache_data
@@ -186,8 +187,12 @@ def load_dataset(data_path: Path = DATA_PATH) -> pd.DataFrame:
     return pd.read_csv(data_path)
 
 
-def score_dataframe(df: pd.DataFrame, pipeline: Pipeline) -> pd.DataFrame:
-    """Apply the trained pipeline to score probabilities, risk tiers, and revenue."""
+def score_dataframe(
+    df: pd.DataFrame,
+    pipeline: Pipeline,
+    threshold: float = MEDIUM_RISK_THRESHOLD,
+) -> pd.DataFrame:
+    """Apply trained pipeline to score probabilities, predictions, tiers, and revenue."""
     missing = sorted(set(EXPECTED_FEATURE_COLS) - set(df.columns))
     if missing:
         raise ValueError(
@@ -199,6 +204,7 @@ def score_dataframe(df: pd.DataFrame, pipeline: Pipeline) -> pd.DataFrame:
     probs = pipeline.predict_proba(X)[:, 1]
 
     scored["Churn_Probability"] = probs
+    scored["Predicted_Churn"] = (probs >= threshold).astype(int)
     scored["Risk_Tier"] = pd.Series(probs, index=scored.index).apply(assign_risk_tier)
     scored["Estimated_LTV"] = scored["MonthlyCharges"] * LTV_MULTIPLIER
     scored["Expected_Revenue_At_Risk"] = (
@@ -214,11 +220,12 @@ def score_dataframe(df: pd.DataFrame, pipeline: Pipeline) -> pd.DataFrame:
 @st.cache_data
 def get_scored_reference_data(
     _pipeline: Pipeline,
+    threshold: float = MEDIUM_RISK_THRESHOLD,
     data_path: Path = DATA_PATH,
 ) -> pd.DataFrame:
     """Load and cache the scored reference customer dataset."""
     raw_df = load_dataset(data_path)
-    return score_dataframe(raw_df, _pipeline)
+    return score_dataframe(raw_df, _pipeline, threshold=threshold)
 
 
 @st.cache_data
@@ -781,12 +788,14 @@ def render_shap_explainability(
 def render_batch_prediction(
     pipeline: Pipeline,
     reference_df: pd.DataFrame,
+    threshold: float = MEDIUM_RISK_THRESHOLD,
 ) -> None:
     """Render Page 4: CSV upload, pipeline scoring, Top 5 risks, and download."""
     st.title("Batch Customer Scoring")
     st.caption(
         "Upload a feature-engineered CSV (or raw Telco CSV) to score churn "
-        "probabilities and export prioritized retention lists."
+        f"probabilities (decision threshold = {threshold:.2f}) and export "
+        "prioritized retention lists."
     )
 
     with st.expander("Accepted CSV Schema & Sample Template"):
@@ -802,6 +811,7 @@ def render_batch_prediction(
                     c
                     for c in [
                         "Churn_Probability",
+                        "Predicted_Churn",
                         "Risk_Tier",
                         "Estimated_LTV",
                         "Expected_Revenue_At_Risk",
@@ -833,7 +843,11 @@ def render_batch_prediction(
     try:
         upload_df = pd.read_csv(uploaded_file)
         prepared_df = prepare_batch_features(upload_df)
-        scored_batch = score_dataframe(prepared_df, pipeline)
+        scored_batch = score_dataframe(
+            prepared_df,
+            pipeline,
+            threshold=threshold,
+        )
     except (
         ValueError,
         KeyError,
@@ -891,6 +905,7 @@ def render_batch_prediction(
     preferred_cols = [
         ID_COL,
         "Churn_Probability",
+        "Predicted_Churn",
         "Risk_Tier",
         "Expected_Revenue_At_Risk",
         "tenure",
@@ -928,6 +943,7 @@ def render_batch_prediction(
 def render_interactive_prediction(
     scored_df: pd.DataFrame,
     pipeline: Pipeline,
+    threshold: float = MEDIUM_RISK_THRESHOLD,
 ) -> None:
     """Render Page 5: What-If single-customer prediction with gauge and SHAP."""
     st.title("Interactive Prediction")
@@ -1000,16 +1016,18 @@ def render_interactive_prediction(
     input_df = pd.DataFrame([feature_row], columns=EXPECTED_FEATURE_COLS)
 
     prob = float(pipeline.predict_proba(input_df)[0, 1])
+    predicted_churn = int(prob >= threshold)
     if prob > HIGH_RISK_THRESHOLD:
         risk_label = "High Risk"
         risk_color = "#E74C3C"
-    elif prob > MEDIUM_RISK_THRESHOLD:
+    elif prob >= threshold:
         risk_label = "Medium Risk"
         risk_color = "#F39C12"
     else:
         risk_label = "Low Risk"
         risk_color = "#27AE60"
 
+    predicted_label = "Yes (Churn)" if predicted_churn == 1 else "No (Retain)"
     annual_rar = prob * monthly_charges * LTV_MULTIPLIER
 
     res_left, res_right = st.columns([1.0, 1.3])
@@ -1030,13 +1048,15 @@ def render_interactive_prediction(
                     {risk_label}
                 </div>
                 <div style="font-size: 1.05rem; margin-top: 4px;">
-                    Churn Probability: <b>{prob:.1%}</b>
+                    Churn Probability: <b>{prob:.1%}</b> |
+                    Predicted Churn (&ge;{threshold:.2f}): <b>{predicted_label}</b>
                 </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
         st.metric("Churn Probability", f"{prob:.1%}", delta=risk_label)
+        st.metric("Predicted Churn", predicted_label)
         st.metric("12-Month Expected Revenue at Risk", f"${annual_rar:,.0f}")
 
     with res_right:
@@ -1115,8 +1135,8 @@ def main() -> None:
     ]
     selected_page = st.sidebar.radio("Navigation", options=pages)
 
-    pipeline = load_model()
-    scored_df = get_scored_reference_data(pipeline)
+    pipeline, threshold = load_model()
+    scored_df = get_scored_reference_data(pipeline, threshold=threshold)
 
     if selected_page == "Executive Dashboard":
         render_executive_dashboard(scored_df)
@@ -1125,9 +1145,9 @@ def main() -> None:
     elif selected_page == "Explainability (SHAP)":
         render_shap_explainability(scored_df, pipeline)
     elif selected_page == "Batch Prediction":
-        render_batch_prediction(pipeline, scored_df)
+        render_batch_prediction(pipeline, scored_df, threshold=threshold)
     elif selected_page == "Interactive Prediction":
-        render_interactive_prediction(scored_df, pipeline)
+        render_interactive_prediction(scored_df, pipeline, threshold=threshold)
 
     st.sidebar.markdown(
         """

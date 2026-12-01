@@ -80,7 +80,7 @@ customer-churn-intelligence/
 ```bash
 # 1. Setup
 uv venv
-uv pip install -r pyproject.toml
+uv sync
 
 # 2. Train the model
 python src/train.py
@@ -105,5 +105,5 @@ pytest -q
 - Strict 80/20 stratified train-test split (`random_state=42`) with zero data leakage between training and holdout sets.
 - Preprocessing pipeline (`SimpleImputer`, `StandardScaler`, `OneHotEncoder`) fitted strictly inside cross-validation folds.
 - Decision threshold (`0.35`) optimized on out-of-fold validation predictions to maximize F1 without tuning on test data.
-- Test-set evaluation exposure across Phase 3 candidate models is explicitly documented in `notebooks/03_model_training.ipynb`.
+- Early baseline evaluation was performed on the test set before CV pipelines were finalized. Test metrics are slightly optimistic; subsequent tuning used only training data.
 - Automated unit tests in `tests/test_features.py` verify deterministic feature engineering and edge cases (`TotalCharges` parsing, `tenure_group` binning, and `service_score` counts).
