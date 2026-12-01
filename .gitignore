@@ -42,3 +42,10 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Model artifacts
+models/
+*.joblib
+
+# Generated predictions
+data/predictions.csv

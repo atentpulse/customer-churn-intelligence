@@ -12,6 +12,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pandas as pd
+from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 TARGET_COL = "Churn"
 ID_COL = "customerID"
@@ -74,6 +78,62 @@ CONTINUOUS_NUM_COLS = [
     "charge_ratio",
     "service_score",
 ]
+
+EXPECTED_FEATURE_COLS = (
+    CONTINUOUS_NUM_COLS + BINARY_FEATURE_COLS + MULTI_CAT_COLS
+)
+
+
+def make_preprocessor(scale_numeric: bool = True) -> ColumnTransformer:
+    """Create an unfitted ColumnTransformer tailored to linear or tree models.
+
+    Parameters
+    ----------
+    scale_numeric:
+        When True, applies ``StandardScaler`` after median imputation on
+        ``CONTINUOUS_NUM_COLS``. Set to False for tree-based models.
+
+    Returns
+    -------
+    ColumnTransformer
+        Unfitted preprocessing transformer handling continuous, binary, and
+        multi-category predictor groups with ``handle_unknown="ignore"``.
+    """
+    continuous_steps: list[tuple[str, object]] = [
+        ("imputer", SimpleImputer(strategy="median"))
+    ]
+    if scale_numeric:
+        continuous_steps.append(("scaler", StandardScaler()))
+
+    return ColumnTransformer(
+        transformers=[
+            ("continuous", Pipeline(continuous_steps), CONTINUOUS_NUM_COLS),
+            (
+                "binary",
+                Pipeline([("imputer", SimpleImputer(strategy="most_frequent"))]),
+                BINARY_FEATURE_COLS,
+            ),
+            (
+                "categorical",
+                Pipeline(
+                    [
+                        ("imputer", SimpleImputer(strategy="most_frequent")),
+                        (
+                            "onehot",
+                            OneHotEncoder(
+                                handle_unknown="ignore",
+                                drop="if_binary",
+                                sparse_output=False,
+                            ),
+                        ),
+                    ]
+                ),
+                MULTI_CAT_COLS,
+            ),
+        ],
+        remainder="drop",
+        verbose_feature_names_out=False,
+    )
 
 
 def resolve_project_root(start: Path | None = None) -> Path:
