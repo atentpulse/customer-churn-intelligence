@@ -49,3 +49,5 @@ models/
 
 # Generated predictions
 data/predictions.csv
+
+data
